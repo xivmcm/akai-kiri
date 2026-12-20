@@ -1,3 +1,7 @@
+import { ArenaId } from '../types';
+
+export type MusicIntensity = 'menu' | 'duel' | 'boss';
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private sfxGain: GainNode | null = null;
@@ -7,8 +11,16 @@ export class AudioEngine {
   private sfxVolume = 0.72;
   private musicVolume = 0.45;
   private musicTimer: number | null = null;
+  private ambienceTimer: number | null = null;
+
   private ambienceNode: AudioBufferSourceNode | null = null;
+  private ambienceFilter: BiquadFilterNode | null = null;
   private ambienceGain: GainNode | null = null;
+  private ambienceLfo: OscillatorNode | null = null;
+  private ambienceLfoGain: GainNode | null = null;
+
+  private currentArena: ArenaId = 'moonlit_bridge';
+  private intensity: MusicIntensity = 'menu';
   private noteIndex = 0;
   private unlocked = false;
 
@@ -35,7 +47,9 @@ export class AudioEngine {
       return;
     }
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     this.ctx = new AudioCtx();
@@ -46,11 +60,13 @@ export class AudioEngine {
     this.sfxGain.connect(this.ctx.destination);
     this.musicGain.connect(this.ctx.destination);
 
-    this.noiseBuffer = this.createNoiseBuffer(2.0);
+    this.noiseBuffer = this.createNoiseBuffer(3.0);
     this.unlocked = true;
 
     this.startAmbience();
+    this.applyArenaAmbienceParams();
     this.startMusicLoop();
+    this.startAmbienceDetailsLoop();
   }
 
   public setVolumes(sfx: number, music: number): void {
@@ -64,6 +80,19 @@ export class AudioEngine {
     }
   }
 
+  public setArenaAmbience(arena: ArenaId): void {
+    this.currentArena = arena;
+    this.applyArenaAmbienceParams();
+  }
+
+  public setMusicIntensity(mode: MusicIntensity): void {
+    if (this.intensity === mode) return;
+    this.intensity = mode;
+    if (this.unlocked) {
+      this.restartMusicLoop();
+    }
+  }
+
   private createNoiseBuffer(durationSec: number): AudioBuffer {
     const ctx = this.ctx!;
     const length = Math.floor(ctx.sampleRate * durationSec);
@@ -72,16 +101,14 @@ export class AudioEngine {
     let last = 0;
     for (let i = 0; i < length; i++) {
       const white = Math.random() * 2 - 1;
-      // Blend white + slightly pink for organic texture
       last = (last + 0.08 * white) / 1.08;
-      data[i] = white * 0.7 + last * 0.9;
+      data[i] = white * 0.68 + last * 0.92;
     }
     return buffer;
   }
 
   private startAmbience(): void {
-    if (!this.ctx || !this.musicGain || !this.noiseBuffer) return;
-    if (this.ambienceNode) return;
+    if (!this.ctx || !this.musicGain || !this.noiseBuffer || this.ambienceNode) return;
 
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -95,45 +122,221 @@ export class AudioEngine {
     const g = this.ctx.createGain();
     g.gain.value = 0.045;
 
+    // Gentle wind/gust modulation LFO on filter frequency
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    lfo.type = 'sine';
+    lfo.frequency.value = 0.18;
+    lfoGain.gain.value = 110;
+    lfo.connect(lfoGain);
+    lfoGain.connect(filter.frequency);
+
     src.connect(filter);
     filter.connect(g);
     g.connect(this.musicGain);
+
     src.start();
+    lfo.start();
 
     this.ambienceNode = src;
+    this.ambienceFilter = filter;
     this.ambienceGain = g;
+    this.ambienceLfo = lfo;
+    this.ambienceLfoGain = lfoGain;
+  }
+
+  private applyArenaAmbienceParams(): void {
+    if (!this.ctx || !this.ambienceFilter || !this.ambienceGain || !this.ambienceLfo || !this.ambienceLfoGain) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const f = this.ambienceFilter;
+    const g = this.ambienceGain;
+
+    switch (this.currentArena) {
+      case 'bamboo_sunset':
+        f.type = 'bandpass';
+        f.frequency.setTargetAtTime(380, now, 0.4);
+        f.Q.setTargetAtTime(1.8, now, 0.4);
+        g.gain.setTargetAtTime(0.05, now, 0.4);
+        this.ambienceLfo.frequency.setTargetAtTime(0.16, now, 0.4);
+        this.ambienceLfoGain.gain.setTargetAtTime(120, now, 0.4);
+        break;
+      case 'moonlit_bridge':
+        f.type = 'bandpass';
+        f.frequency.setTargetAtTime(860, now, 0.4);
+        f.Q.setTargetAtTime(1.2, now, 0.4);
+        g.gain.setTargetAtTime(0.045, now, 0.4);
+        this.ambienceLfo.frequency.setTargetAtTime(0.12, now, 0.4);
+        this.ambienceLfoGain.gain.setTargetAtTime(160, now, 0.4);
+        break;
+      case 'snowy_torii':
+        // Eerie whistling mountain blizzard gusts
+        f.type = 'bandpass';
+        f.frequency.setTargetAtTime(640, now, 0.4);
+        f.Q.setTargetAtTime(3.6, now, 0.4);
+        g.gain.setTargetAtTime(0.075, now, 0.4);
+        this.ambienceLfo.frequency.setTargetAtTime(0.24, now, 0.4);
+        this.ambienceLfoGain.gain.setTargetAtTime(260, now, 0.4);
+        break;
+      case 'burning_dojo':
+        // Warm roaring hearth low-pass bed
+        f.type = 'lowpass';
+        f.frequency.setTargetAtTime(230, now, 0.4);
+        f.Q.setTargetAtTime(1.0, now, 0.4);
+        g.gain.setTargetAtTime(0.12, now, 0.4);
+        this.ambienceLfo.frequency.setTargetAtTime(0.7, now, 0.4);
+        this.ambienceLfoGain.gain.setTargetAtTime(65, now, 0.4);
+        break;
+      case 'crimson_pagoda':
+        // Crisp driving storm rain sheet
+        f.type = 'bandpass';
+        f.frequency.setTargetAtTime(1950, now, 0.35);
+        f.Q.setTargetAtTime(0.65, now, 0.35);
+        g.gain.setTargetAtTime(0.11, now, 0.35);
+        this.ambienceLfo.frequency.setTargetAtTime(0.32, now, 0.4);
+        this.ambienceLfoGain.gain.setTargetAtTime(380, now, 0.4);
+        break;
+    }
+  }
+
+  private startAmbienceDetailsLoop(): void {
+    if (this.ambienceTimer !== null) return;
+    this.ambienceTimer = window.setInterval(() => {
+      if (!this.ctx || !this.musicGain || this.ctx.state !== 'running') return;
+      if (this.musicVolume <= 0.01) return;
+      const now = this.ctx.currentTime;
+
+      if (this.currentArena === 'burning_dojo' && Math.random() < 0.72) {
+        // Organic wood fire crackles & ember pops!
+        this.playFireCrackle(now);
+        if (Math.random() < 0.45) this.playFireCrackle(now + 0.09 + Math.random() * 0.14);
+      } else if (this.currentArena === 'bamboo_sunset' && Math.random() < 0.14) {
+        // Serene distant Japanese windchime (Furin)
+        this.playWindchime(now);
+      }
+    }, 340);
+  }
+
+  private playFireCrackle(now: number): void {
+    if (!this.ctx || !this.musicGain || !this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.value = 1800 + Math.random() * 2400;
+    hp.Q.value = 4.5;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.06 + Math.random() * 0.06, now + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.032 + Math.random() * 0.03);
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(this.musicGain);
+    src.start(now, Math.random() * 1.5, 0.08);
+  }
+
+  private playWindchime(now: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const notes = [880, 1174.66, 1318.51, 1760];
+    const freq = notes[Math.floor(Math.random() * notes.length)];
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.045, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 1.4);
+    osc.connect(g);
+    g.connect(this.musicGain);
+    osc.start(now);
+    osc.stop(now + 1.45);
+  }
+
+  private restartMusicLoop(): void {
+    if (this.musicTimer !== null) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    this.startMusicLoop();
   }
 
   private startMusicLoop(): void {
     if (this.musicTimer !== null) return;
-    const pattern = [0, 3, 5, 4, 2, 3, 7, 5, 3, 1, 0, 5, 8, 7, 5, 3];
+    const calmPattern = [0, 3, 5, 4, 2, 3, 7, 5, 3, 1, 0, 5, 8, 7, 5, 3];
+    const bossPattern = [0, 0, 5, 4, 3, 5, 7, 8, 5, 4, 2, 0, 7, 9, 8, 5];
+    const intervalMs =
+      this.intensity === 'boss' ? 450 : this.intensity === 'duel' ? 610 : 780;
 
     const step = () => {
       if (!this.ctx || !this.musicGain || this.ctx.state !== 'running') return;
       if (this.musicVolume <= 0.01) return;
 
       const now = this.ctx.currentTime;
-      const idx = pattern[this.noteIndex % pattern.length];
+      const pat = this.intensity === 'boss' ? bossPattern : calmPattern;
+      const idx = pat[this.noteIndex % pat.length];
       const freq = this.hirajoshi[idx];
 
-      // Pluck Koto note
-      this.playKotoNote(freq, now, 0.14);
+      // Pluck Koto / Shamisen note
+      this.playKotoNote(freq, now, this.intensity === 'boss' ? 0.16 : 0.13);
 
-      // Occasional low shamisen/koto drone bass
+      // Bass drone & Boss Taiko pulse!
       if (this.noteIndex % 4 === 0) {
         this.playKotoNote(this.hirajoshi[0] * 0.5, now, 0.16);
+        if (this.intensity === 'boss') {
+          this.playMusicTaiko(now, 0.24);
+        }
+      } else if (this.intensity === 'boss' && this.noteIndex % 4 === 2) {
+        this.playMusicTaiko(now, 0.13);
       }
 
-      // Occasional airy Shakuhachi breath flute phrase
+      // Subtle wooden Hyoshigi percussion tick in duel/boss tension
+      if (this.intensity !== 'menu' && this.noteIndex % 8 === 6) {
+        this.playHyoshigi(now);
+      }
+
+      // Airy Shakuhachi breath flute phrases
       if (this.noteIndex % 8 === 4) {
         const fluteFreq = this.hirajoshi[Math.min(this.hirajoshi.length - 1, idx + 3)];
-        this.playShakuhachi(fluteFreq, now + 0.1, 1.45);
+        this.playShakuhachi(fluteFreq, now + 0.08, this.intensity === 'boss' ? 1.1 : 1.5);
       }
 
       this.noteIndex++;
     };
 
-    this.musicTimer = window.setInterval(step, 760);
+    this.musicTimer = window.setInterval(step, intervalMs);
+  }
+
+  private playMusicTaiko(now: number, vol: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(102, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.34);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(vol, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.38);
+    osc.connect(g);
+    g.connect(this.musicGain);
+    osc.start(now);
+    osc.stop(now + 0.4);
+  }
+
+  private playHyoshigi(now: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1520, now);
+    osc.frequency.exponentialRampToValueAtTime(1280, now + 0.035);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.045, now + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.055);
+    osc.connect(g);
+    g.connect(this.musicGain);
+    osc.start(now);
+    osc.stop(now + 0.06);
   }
 
   private playKotoNote(freq: number, startTime: number, vol: number): void {
@@ -172,15 +375,13 @@ export class AudioEngine {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    // Subtle Japanese micro-pitch bend up into note
     osc.frequency.setValueAtTime(freq * 0.96, startTime);
     osc.frequency.exponentialRampToValueAtTime(freq, startTime + 0.22);
 
     gain.gain.setValueAtTime(0.001, startTime);
-    gain.gain.linearRampToValueAtTime(0.07, startTime + 0.35);
+    gain.gain.linearRampToValueAtTime(0.072, startTime + 0.35);
     gain.gain.exponentialRampToValueAtTime(0.0008, startTime + dur);
 
-    // Breathy bamboo air noise
     const breath = this.ctx.createBufferSource();
     breath.buffer = this.noiseBuffer;
     const bp = this.ctx.createBiquadFilter();
@@ -189,7 +390,7 @@ export class AudioEngine {
     bp.Q.value = 6;
     const bg = this.ctx.createGain();
     bg.gain.setValueAtTime(0.001, startTime);
-    bg.gain.linearRampToValueAtTime(0.035, startTime + 0.25);
+    bg.gain.linearRampToValueAtTime(0.036, startTime + 0.25);
     bg.gain.exponentialRampToValueAtTime(0.0008, startTime + dur);
 
     osc.connect(gain);
@@ -212,23 +413,53 @@ export class AudioEngine {
     }
 
     const now = this.ctx.currentTime;
+    const jitter = 0.94 + Math.random() * 0.12;
+
     switch (sound) {
       case 'deflect':
-        this.playSteelRing(now, true);
+        this.playSteelRing(now, true, jitter);
         break;
       case 'clash':
-        this.playSteelRing(now, true);
-        this.playNoiseSweep(now, 2400, 900, 0.14, 0.2);
+        this.playSteelRing(now, true, jitter * 0.9);
+        this.playSteelRing(now + 0.02, false, jitter * 1.15);
+        this.playNoiseSweep(now, 2600, 900, 0.15, 0.22);
         break;
       case 'block':
-        this.playSteelRing(now, false);
+        this.playSteelRing(now, false, jitter);
         break;
+
+      // Weapon-specific swing weights & acoustic profiles!
       case 'swing':
-        this.playNoiseSweep(now, 1500, 420, 0.14, 0.24);
+      case 'swing_katana':
+        this.playNoiseSweep(now, 1800 * jitter, 460, 0.14, 0.25, 2.5);
         break;
       case 'heavy_swing':
-        this.playNoiseSweep(now, 950, 220, 0.22, 0.34);
+      case 'heavy_katana':
+        this.playThud(now, 140, 52, 0.12, 0.16);
+        this.playNoiseSweep(now, 1250 * jitter, 260, 0.21, 0.34, 2.0);
         break;
+      case 'swing_odachi':
+        this.playThud(now, 125, 42, 0.16, 0.22);
+        this.playNoiseSweep(now, 880 * jitter, 180, 0.23, 0.36, 1.5);
+        break;
+      case 'heavy_odachi':
+        this.playThud(now, 105, 34, 0.24, 0.32);
+        this.playNoiseSweep(now, 720 * jitter, 130, 0.28, 0.42, 1.3);
+        break;
+      case 'swing_wakizashi':
+        this.playNoiseSweep(now, 2900 * jitter, 980, 0.095, 0.22, 3.0);
+        break;
+      case 'heavy_wakizashi':
+        this.playNoiseSweep(now, 2400 * jitter, 720, 0.13, 0.28, 2.6);
+        break;
+      case 'swing_naginata':
+        this.playNoiseSweep(now, 1450 * jitter, 340, 0.18, 0.28, 3.4);
+        break;
+      case 'heavy_naginata':
+        this.playThud(now, 130, 48, 0.14, 0.18);
+        this.playNoiseSweep(now, 1200 * jitter, 240, 0.24, 0.36, 3.0);
+        break;
+
       case 'hit_flesh':
         this.playFleshCut(now, false);
         break;
@@ -238,8 +469,14 @@ export class AudioEngine {
       case 'armor_break':
         this.playArmorShatter(now);
         break;
+      case 'guard_break':
+        this.playThud(now, 165, 38, 0.26, 0.44);
+        this.playSteelRing(now, false, 0.72);
+        this.playNoiseSweep(now, 1600, 280, 0.22, 0.3);
+        break;
       case 'shove_hit':
-        this.playThud(now, 130, 45, 0.18, 0.38);
+        this.playThud(now, 138, 44, 0.19, 0.4);
+        this.playNoiseSweep(now, 540, 180, 0.1, 0.18);
         break;
       case 'shove_whiff':
         this.playNoiseSweep(now, 520, 220, 0.11, 0.15);
@@ -248,31 +485,45 @@ export class AudioEngine {
         this.playSayaClick(now);
         break;
       case 'chiburi':
-        this.playNoiseSweep(now, 2600, 1200, 0.12, 0.16);
-        this.playSayaClick(now + 0.35);
+        this.playNoiseSweep(now, 2800, 1300, 0.12, 0.18, 3.2);
+        this.playSayaClick(now + 0.36);
         break;
       case 'dash':
-        this.playNoiseSweep(now, 680, 260, 0.14, 0.18);
+        this.playNoiseSweep(now, 720 * jitter, 240, 0.14, 0.2);
         break;
       case 'feint':
-        this.playNoiseSweep(now, 1800, 950, 0.07, 0.1);
+        this.playNoiseSweep(now, 1950 * jitter, 980, 0.065, 0.11, 3.2);
         break;
       case 'footstep':
-        this.playThud(now, 95, 42, 0.045, 0.08);
+        this.playSurfaceFootstep(now, jitter);
         break;
       case 'smoke':
-        this.playNoiseSweep(now, 700, 140, 0.32, 0.28);
+        this.playThud(now, 160, 55, 0.14, 0.2);
+        this.playNoiseSweep(now, 820, 140, 0.34, 0.3);
+        break;
+      case 'exhausted':
+        // Breathy samurai gasp on stamina depletion
+        this.playNoiseSweep(now, 920, 420, 0.24, 0.16, 4.2);
+        break;
+      case 'weapon_drop':
+        // Dropped sword clattering / sticking into ground
+        this.playThud(now, 180, 62, 0.09, 0.16);
+        this.playSteelRing(now, false, 1.35 * jitter);
+        break;
+      case 'thunder':
+        this.playThunder(now);
         break;
       case 'iai_dash':
-        this.playNoiseSweep(now, 3200, 400, 0.22, 0.35);
-        this.playSteelRing(now, true);
+        this.playNoiseSweep(now, 3600, 380, 0.24, 0.36, 2.2);
+        this.playSteelRing(now, true, 1.25);
         break;
       case 'iai_cut':
-        this.playSteelRing(now, true);
-        this.playFleshCut(now + 0.02, true);
+        this.playSteelRing(now, true, 1.12);
+        this.playTaiko(now + 0.015, 0.48);
+        this.playFleshCut(now + 0.025, true);
         break;
       case 'taiko':
-        this.playTaiko(now, 0.55);
+        this.playTaiko(now, 0.56);
         break;
       case 'ui_hover':
         this.playThud(now, 320, 180, 0.035, 0.06);
@@ -283,22 +534,77 @@ export class AudioEngine {
     }
   }
 
-  private playSteelRing(now: number, perfect: boolean): void {
+  private playSurfaceFootstep(now: number, jitter: number): void {
+    switch (this.currentArena) {
+      case 'snowy_torii':
+        // Crisp snow crunch
+        this.playNoiseSweep(now, 2400 * jitter, 1100, 0.065, 0.085, 2.0);
+        break;
+      case 'moonlit_bridge':
+      case 'burning_dojo':
+        // Hollow wooden plank tap
+        this.playThud(now, 155 * jitter, 68, 0.048, 0.095);
+        break;
+      case 'crimson_pagoda':
+        // Wet slate roof tile splash-tap
+        this.playThud(now, 210 * jitter, 90, 0.035, 0.075);
+        this.playNoiseSweep(now, 3400, 1500, 0.045, 0.065, 2.4);
+        break;
+      default:
+        // Gravel / earth path step
+        this.playThud(now, 105 * jitter, 46, 0.045, 0.08);
+        this.playNoiseSweep(now, 1400, 650, 0.04, 0.04, 1.8);
+        break;
+    }
+  }
+
+  private playThunder(now: number): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    // Slight natural light-to-sound delay (0.15s) then booming rolling thunder!
+    const start = now + 0.15;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(340, start);
+    lp.frequency.exponentialRampToValueAtTime(68, start + 1.85);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, start);
+    g.gain.linearRampToValueAtTime(0.42, start + 0.08);
+    g.gain.linearRampToValueAtTime(0.24, start + 0.45);
+    g.gain.linearRampToValueAtTime(0.32, start + 0.72); // Secondary echo roll
+    g.gain.exponentialRampToValueAtTime(0.0008, start + 2.1);
+
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxGain);
+
+    src.start(start);
+    src.stop(start + 2.15);
+  }
+
+  private playSteelRing(now: number, perfect: boolean, pitchMult: number = 1): void {
     const ctx = this.ctx!;
     const out = this.sfxGain!;
-    const freqs = perfect ? [1840, 2765, 3910, 5240] : [920, 1430, 2180];
-    const dur = perfect ? 0.52 : 0.22;
+    // Rich inharmonic Japanese tamahagane steel partials + subtle beating pair!
+    const freqs = perfect
+      ? [1840, 1854, 2765, 3910, 5240]
+      : [890, 1410, 2140];
+    const dur = perfect ? 0.58 : 0.22;
 
     freqs.forEach((f, idx) => {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(f * (0.98 + Math.random() * 0.04), now);
-      osc.frequency.exponentialRampToValueAtTime(f * 0.96, now + dur);
+      const base = f * pitchMult * (0.985 + Math.random() * 0.03);
+      osc.frequency.setValueAtTime(base, now);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.965, now + dur);
 
-      const peak = (perfect ? 0.22 : 0.13) / (idx + 1);
+      const peak = (perfect ? 0.21 : 0.13) / (idx * 0.75 + 1);
       g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(peak, now + 0.003);
+      g.gain.linearRampToValueAtTime(peak, now + 0.0025);
       g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
       osc.connect(g);
@@ -307,7 +613,7 @@ export class AudioEngine {
       osc.stop(now + dur + 0.02);
     });
 
-    this.playNoiseSweep(now, perfect ? 4800 : 2200, 1400, 0.08, perfect ? 0.24 : 0.15);
+    this.playNoiseSweep(now, perfect ? 5200 : 2200, 1400, 0.085, perfect ? 0.26 : 0.16, 2.8);
   }
 
   private playNoiseSweep(
@@ -315,7 +621,8 @@ export class AudioEngine {
     startFreq: number,
     endFreq: number,
     dur: number,
-    vol: number
+    vol: number,
+    q: number = 2.2
   ): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
     const src = this.ctx.createBufferSource();
@@ -323,38 +630,43 @@ export class AudioEngine {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.Q.value = 2.2;
-    filter.frequency.setValueAtTime(startFreq, now);
+    filter.Q.value = q;
+    filter.frequency.setValueAtTime(Math.max(80, startFreq), now);
     filter.frequency.exponentialRampToValueAtTime(Math.max(60, endFreq), now + dur);
 
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(vol, now + dur * 0.18);
+    g.gain.linearRampToValueAtTime(vol, now + dur * 0.16);
     g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
     src.connect(filter);
     filter.connect(g);
     g.connect(this.sfxGain);
 
-    src.start(now);
-    src.stop(now + dur + 0.02);
+    src.start(now, Math.random() * 1.2);
+    src.stop(now + dur + 0.03);
   }
 
   private playFleshCut(now: number, fatal: boolean): void {
-    this.playThud(now, fatal ? 145 : 120, 36, fatal ? 0.28 : 0.16, fatal ? 0.48 : 0.3);
-    this.playNoiseSweep(now, fatal ? 2400 : 1600, 300, fatal ? 0.26 : 0.15, fatal ? 0.38 : 0.25);
+    // Deep meaty impact + sharp tearing slice + arterial spray hiss on fatal!
+    this.playThud(now, fatal ? 155 : 124, 34, fatal ? 0.3 : 0.16, fatal ? 0.5 : 0.3);
+    this.playNoiseSweep(now, fatal ? 2600 : 1700, 280, fatal ? 0.26 : 0.15, fatal ? 0.4 : 0.26, 1.8);
+    if (fatal) {
+      this.playNoiseSweep(now + 0.05, 4200, 1400, 0.22, 0.16, 1.4);
+    }
   }
 
   private playArmorShatter(now: number): void {
-    this.playThud(now, 190, 58, 0.22, 0.42);
-    this.playSteelRing(now, false);
-    this.playSteelRing(now + 0.045, false);
-    this.playNoiseSweep(now, 3100, 620, 0.24, 0.3);
+    this.playThud(now, 195, 56, 0.24, 0.44);
+    this.playSteelRing(now, false, 0.92);
+    this.playSteelRing(now + 0.04, false, 1.24);
+    this.playSteelRing(now + 0.085, false, 1.55);
+    this.playNoiseSweep(now, 3400, 580, 0.25, 0.32, 1.9);
   }
 
   private playSayaClick(now: number): void {
-    this.playThud(now, 620, 210, 0.04, 0.22);
-    this.playNoiseSweep(now + 0.03, 4600, 2200, 0.22, 0.16);
+    this.playThud(now, 640, 220, 0.038, 0.24);
+    this.playNoiseSweep(now + 0.025, 4800, 2100, 0.22, 0.17, 3.8);
   }
 
   private playThud(now: number, startHz: number, endHz: number, dur: number, vol: number): void {
@@ -366,7 +678,7 @@ export class AudioEngine {
     osc.frequency.exponentialRampToValueAtTime(Math.max(24, endHz), now + dur);
 
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(vol, now + 0.006);
+    g.gain.linearRampToValueAtTime(vol, now + 0.005);
     g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
     osc.connect(g);
@@ -376,9 +688,8 @@ export class AudioEngine {
   }
 
   private playTaiko(now: number, vol: number): void {
-    // Deep Japanese ceremonial Taiko drum body + taut leather slap
     this.playThud(now, 118, 44, 0.58, vol);
-    this.playThud(now, 210, 82, 0.16, vol * 0.45);
-    this.playNoiseSweep(now, 950, 260, 0.07, vol * 0.35);
+    this.playThud(now, 215, 82, 0.16, vol * 0.46);
+    this.playNoiseSweep(now, 960, 250, 0.075, vol * 0.36, 1.6);
   }
 }

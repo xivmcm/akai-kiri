@@ -42,6 +42,8 @@ export interface SessionEvents {
   onBossIntro: (name: string, title: string) => void;
   onShowScrollPicker: (choices: MasteryScroll[], floor: number) => void;
   onRunEnded: (summary: RunSummary) => void;
+  onArenaChanged?: (arena: ArenaId) => void;
+  onIntensityChanged?: (intensity: 'menu' | 'duel' | 'boss') => void;
 }
 
 export interface RunSummary {
@@ -132,6 +134,7 @@ export class GameSession {
     private readonly saveSystem: SaveSystem,
     private readonly events: SessionEvents
   ) {
+    this.arena.onLightningStrike = () => this.events.onSound('thunder');
     this.combat = new CombatSystem(this.camera, this.blood, this.particles, {
       onSound: (s) => this.events.onSound(s),
       onPlayerAttack: (stance, isShove) =>
@@ -159,7 +162,20 @@ export class GameSession {
     this.blood.goreLevel = s.gore;
     this.particles.goreLevel = s.gore;
     this.combat.goreLevel = s.gore;
+    this.combat.language = s.language;
+    this.combat.cinemaMode = s.cinemaMode;
     this.camera.shakeEnabled = s.screenShake;
+  }
+
+  private setArenaAndAudio(arenaId: ArenaId): void {
+    this.arena.setArena(arenaId);
+    this.events.onArenaChanged?.(arenaId);
+  }
+
+  public setTrainingWeapon(weaponId: WeaponId): void {
+    if (!this.active || this.mode !== 'training') return;
+    this.player.weaponId = weaponId;
+    this.fighterRenderer.clearCache();
   }
 
   public start(opts: SessionStartOptions): void {
@@ -216,6 +232,7 @@ export class GameSession {
 
     this.blood.clear();
     this.particles.clear();
+    this.fighterRenderer.clearCache();
     this.camera.reset();
     this.combat.reset();
     this.entrance.reset();
@@ -227,17 +244,22 @@ export class GameSession {
     if (this.mode === 'pagoda') {
       this.setupPagodaFloor(1);
     } else if (this.mode === 'duel_ai' || this.mode === 'duel_pvp') {
-      this.arena.setArena(opts.arena ?? 'bamboo_sunset');
+      this.setArenaAndAudio(opts.arena ?? 'bamboo_sunset');
+      const isBossDuel = this.mode === 'duel_ai' && ARCHETYPES[this.duelOpponentArch]?.isBoss;
+      this.events.onIntensityChanged?.(isBossDuel ? 'boss' : 'duel');
       this.setupDuelRound();
     } else if (this.mode === 'horde') {
-      this.arena.setArena(opts.arena ?? 'burning_dojo');
+      this.setArenaAndAudio(opts.arena ?? 'burning_dojo');
+      this.events.onIntensityChanged?.('duel');
       this.player.x = 240;
       this.spawnHordeEnemy();
       this.showAnnouncement(t(save.settings.language, 'menu.horde').toUpperCase(), '', 1.6);
     } else if (this.mode === 'boss_rush') {
+      this.events.onIntensityChanged?.('boss');
       this.setupBossRushEncounter(0);
     } else if (this.mode === 'training') {
-      this.arena.setArena(opts.arena ?? 'bamboo_sunset');
+      this.setArenaAndAudio(opts.arena ?? 'bamboo_sunset');
+      this.events.onIntensityChanged?.('menu');
       this.setupTrainingDummy();
     }
   }
@@ -301,7 +323,8 @@ export class GameSession {
       const bossIdx = (Math.floor(floorNum / 5) - 1) % BOSS_ORDER.length;
       const bossId = BOSS_ORDER[bossIdx];
       const spec = ARCHETYPES[bossId];
-      this.arena.setArena(spec.bossArena ?? 'crimson_pagoda');
+      this.setArenaAndAudio(spec.bossArena ?? 'crimson_pagoda');
+      this.events.onIntensityChanged?.('boss');
       this.entrance.enqueue({ archetype: bossId, side: 'right', delay: 0.45, targetX: 336 });
       this.events.onSound('taiko');
       this.events.onBossIntro(
@@ -313,7 +336,8 @@ export class GameSession {
 
     // Regular floor: random arena + curated escalating enemy roster
     const arenaId = ALL_ARENAS[(floorNum - 1 + Math.floor(Math.random() * 2)) % ALL_ARENAS.length];
-    this.arena.setArena(arenaId);
+    this.setArenaAndAudio(arenaId);
+    this.events.onIntensityChanged?.('duel');
     this.showAnnouncement(`${t(lang, 'hud.floor')} ${floorNum}`, t(lang, `arena.${arenaId}`), 1.5);
 
     const roster = this.buildPagodaRoster(floorNum);
@@ -420,7 +444,8 @@ export class GameSession {
     const bossId = BOSS_ORDER[index];
     const spec = ARCHETYPES[bossId];
     const lang = this.saveSystem.data.settings.language;
-    this.arena.setArena(spec.bossArena ?? 'crimson_pagoda');
+    this.setArenaAndAudio(spec.bossArena ?? 'crimson_pagoda');
+    this.events.onIntensityChanged?.('boss');
     this.entrance.enqueue({ archetype: bossId, side: 'right', delay: 0.45, targetX: 336 });
     this.events.onSound('taiko');
     this.events.onBossIntro(
@@ -627,7 +652,11 @@ export class GameSession {
     // 7. Combat, Blood & Particles
     this.combat.update(simDt, [this.player, ...this.opponents]);
     this.blood.update(simDt);
-    this.particles.update(simDt, (x, y) => this.blood.spawnSpray(x, y, 0, 0.12, false));
+    this.particles.update(
+      simDt,
+      (x, y) => this.blood.spawnSpray(x, y, 0, 0.12, false),
+      () => this.events.onSound('weapon_drop')
+    );
 
     // 8. Dynamic Camera Tracking
     if (livingOpponents.length > 0) {

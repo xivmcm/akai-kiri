@@ -45,6 +45,7 @@ export interface UIActions {
   onSettingsChanged: () => void;
   onAppearanceChanged: () => void;
   onTrainingChanged: (cfg: TrainingDummyConfig) => void;
+  onTrainingWeaponChanged?: (weapon: WeaponId) => void;
 }
 
 const DIFFICULTIES: Difficulty[] = ['ronin', 'samurai', 'master', 'kensei'];
@@ -86,6 +87,7 @@ export class UIManager {
   private scrollChoices: MasteryScroll[] = [];
   private clearedFloor = 1;
   private lastSummary: RunSummary | null = null;
+  private trainingWeapon: WeaponId = 'katana';
   private trainingConfig: TrainingDummyConfig = {
     behavior: 'block',
     stance: 1,
@@ -239,6 +241,7 @@ export class UIManager {
         if (id === 'dojo') {
           this.setScreen('dojo');
         } else if (id === 'training') {
+          this.trainingWeapon = this.saveSystem.data.equippedWeapon;
           this.actions.onStartSession({
             mode: 'training',
             difficulty: this.selectedDiff,
@@ -793,12 +796,29 @@ export class UIManager {
           )
           .join('')}
       </div>
+      <div style="color:var(--gold-mid);font-weight:700">${L === 'ru' ? 'Оружие (тест)' : 'Weapon (Test)'}</div>
+      <div class="training-row">
+        ${WEAPON_LIST.map(
+          (w) =>
+            `<button class="mini-btn ${this.trainingWeapon === w ? 'active' : ''}" data-tw="${w}">${t(L, `weapon.${w}.name`).split(' ')[0]}</button>`
+        ).join('')}
+      </div>
       <div class="training-row" style="margin-top:2px">
         <button class="mini-btn ${cfg.showFrameData ? 'active' : ''}" data-tr="showFrameData">${t(L, 'training.hitboxes')}</button>
         <button class="mini-btn ${cfg.infiniteArmor ? 'active' : ''}" data-tr="infiniteArmor">${t(L, 'training.armor')}</button>
         <button class="mini-btn ${cfg.autoRefillKi ? 'active' : ''}" data-tr="autoRefillKi">${t(L, 'training.refill_ki')}</button>
       </div>
     `;
+
+    bar.querySelectorAll('[data-tw]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const w = (b as HTMLElement).dataset.tw as WeaponId;
+        this.trainingWeapon = w;
+        this.audio.play('unsheathe');
+        this.actions.onTrainingWeaponChanged?.(w);
+        this.render();
+      })
+    );
 
     bar.querySelectorAll('[data-beh]').forEach((b) =>
       b.addEventListener('click', () => {

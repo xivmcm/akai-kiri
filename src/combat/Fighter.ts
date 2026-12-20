@@ -125,9 +125,16 @@ export class Fighter {
   public windupHoldTime = 0;
   public isChargedAttack = false;
   public attackHitResolved = false;
+  public attackHitIds = new Set<string>();
+  public isRiposte = false;
   public feintCount = 0;
   public comboStep = 0; // For Dual Wakizashi quick follow-up
   public canFeintCancel = true;
+
+  // 120ms Input Buffer for ultra-crisp responsiveness
+  private bufferedAction: 'attack' | 'block' | 'dash' | 'shove' | 'iai' | null = null;
+  private bufferTimer = 0;
+  private bufferedMoveX = 0;
 
   // Block / Deflect state
   public blockTimer = 0;           // How long block has been held since press
@@ -174,6 +181,7 @@ export class Fighter {
     | 'feint'
     | 'footstep'
     | 'smoke_land'
+    | 'exhausted'
   > = [];
 
   private baseMoveSpeed: number;
@@ -256,13 +264,13 @@ export class Fighter {
       this.enterSpeed = 0;
     } else if (style === 'run') {
       this.y = FLOOR_Y;
-      this.enterSpeed = 148;
+      this.enterSpeed = 165;
     } else if (style === 'boss_walk') {
       this.y = FLOOR_Y;
-      this.enterSpeed = 48;
+      this.enterSpeed = 76;
     } else {
       this.y = FLOOR_Y;
-      this.enterSpeed = 76;
+      this.enterSpeed = 115;
     }
 
     this.scarf.reset(this.x, this.y - 31, this.facing);
@@ -270,12 +278,14 @@ export class Fighter {
   }
 
   public spendStamina(amount: number): void {
+    const wasExhausted = this.action === 'exhausted';
     this.stamina = Math.max(0, this.stamina - amount);
     if (this.stamina <= 0 && this.action !== 'dead' && this.action !== 'stagger') {
       this.action = 'exhausted';
       this.actionTimer = 0;
       this.actionDuration = 1.05;
       this.vx *= 0.25;
+      if (!wasExhausted) this.pendingEvents.push('exhausted');
     }
   }
 
@@ -325,6 +335,26 @@ export class Fighter {
     if (this.deflectCooldown > 0) this.deflectCooldown = Math.max(0, this.deflectCooldown - dt);
     if (this.bloodlustTimer > 0) this.bloodlustTimer = Math.max(0, this.bloodlustTimer - dt);
     if (this.counterBoostTimer > 0) this.counterBoostTimer = Math.max(0, this.counterBoostTimer - dt);
+
+    // Record crisp 120ms input buffer when mid-animation
+    if (this.bufferTimer > 0) {
+      this.bufferTimer = Math.max(0, this.bufferTimer - dt);
+      if (this.bufferTimer <= 0) this.bufferedAction = null;
+    }
+    if (
+      this.action === 'recovery' ||
+      this.action === 'deflect_pose' ||
+      this.action === 'dash' ||
+      this.action === 'roll' ||
+      this.action === 'shove' ||
+      this.action === 'attack'
+    ) {
+      if (input.iaiPressed) { this.bufferedAction = 'iai'; this.bufferTimer = 0.14; }
+      else if (input.attackPressed) { this.bufferedAction = 'attack'; this.bufferTimer = 0.13; }
+      else if (input.blockPressed) { this.bufferedAction = 'block'; this.bufferTimer = 0.12; }
+      else if (input.dashPressed) { this.bufferedAction = 'dash'; this.bufferTimer = 0.12; this.bufferedMoveX = input.moveX; }
+      else if (input.shovePressed) { this.bufferedAction = 'shove'; this.bufferTimer = 0.12; }
+    }
 
     // Update slash arcs
     for (let i = this.slashArcs.length - 1; i >= 0; i--) {
@@ -436,7 +466,24 @@ export class Fighter {
         break;
       case 'deflect_pose':
         this.vx *= Math.max(0, 1 - dt * 10);
-        if (this.actionTimer >= 0.14) {
+        // Instant Post-Deflect Riposte cancel after 55ms!
+        if (this.actionTimer >= 0.055) {
+          if ((input.iaiPressed || this.bufferedAction === 'iai') && this.ki >= this.iaiCost) {
+            this.bufferedAction = null;
+            this.ki = Math.max(0, this.ki - this.iaiCost);
+            this.action = 'iai_prep';
+            this.actionTimer = 0;
+            this.vx = 0;
+            break;
+          }
+          if ((input.attackPressed || this.bufferedAction === 'attack') && this.stamina >= 6) {
+            this.bufferedAction = null;
+            this.counterBoostTimer = 0.85;
+            this.startWindup(true);
+            break;
+          }
+        }
+        if (this.actionTimer >= 0.15) {
           this.action = 'idle';
           this.actionTimer = 0;
         }
@@ -540,8 +587,17 @@ export class Fighter {
   }
 
   private updateNeutral(dt: number, input: FighterInput): void {
+    // Consume buffered input seamlessly on first neutral frame!
+    const wantIai = input.iaiPressed || this.bufferedAction === 'iai';
+    const wantDash = input.dashPressed || this.bufferedAction === 'dash';
+    const wantShove = input.shovePressed || this.bufferedAction === 'shove';
+    const wantAttack = input.attackPressed || this.bufferedAction === 'attack';
+    const wantBlock = input.blockHeld || this.bufferedAction === 'block';
+    const dashMoveX = input.dashPressed ? input.moveX : this.bufferedMoveX;
+
     // Priority actions: Iaijutsu -> Dash -> Shove -> Attack -> Block -> Move
-    if (input.iaiPressed && this.ki >= this.iaiCost) {
+    if (wantIai && this.ki >= this.iaiCost) {
+      this.bufferedAction = null;
       this.ki = Math.max(0, this.ki - this.iaiCost);
       this.action = 'iai_prep';
       this.actionTimer = 0;
@@ -549,22 +605,26 @@ export class Fighter {
       return;
     }
 
-    if (input.dashPressed && this.stamina >= 14) {
-      this.startDash(input.moveX);
+    if (wantDash && this.stamina >= 14) {
+      this.bufferedAction = null;
+      this.startDash(dashMoveX);
       return;
     }
 
-    if (input.shovePressed && this.stamina >= 12) {
+    if (wantShove && this.stamina >= 12) {
+      this.bufferedAction = null;
       this.startShove();
       return;
     }
 
-    if (input.attackPressed && this.stamina >= 8) {
-      this.startWindup();
+    if (wantAttack && this.stamina >= 8) {
+      this.bufferedAction = null;
+      this.startWindup(false);
       return;
     }
 
-    if (input.blockHeld && this.stamina > 2) {
+    if (wantBlock && this.stamina > 2) {
+      this.bufferedAction = null;
       this.action = 'block';
       this.actionTimer = 0;
       this.blockTimer = 0;
@@ -593,11 +653,12 @@ export class Fighter {
     }
   }
 
-  private startWindup(): void {
+  private startWindup(riposte: boolean = false): void {
     this.action = 'windup';
     this.actionTimer = 0;
     this.windupHoldTime = 0;
     this.isChargedAttack = false;
+    this.isRiposte = riposte;
     this.feintCount = 0;
     this.canFeintCancel = true;
     this.vx *= 0.3;
@@ -610,7 +671,8 @@ export class Fighter {
     const speedMult =
       this.modifiers.attackSpeedMult *
       (this.bloodlustTimer > 0 ? 1.15 : 1) *
-      (this.modifiers.feintSpeedBonus && this.feintCount > 0 ? 1.2 : 1);
+      (this.modifiers.feintSpeedBonus && this.feintCount > 0 ? 1.2 : 1) *
+      (this.isRiposte ? 1.45 : 1);
     const minWindup = this.weapon.quickWindup / speedMult;
     const chargeTime = this.weapon.chargeThreshold / speedMult;
 
@@ -645,9 +707,11 @@ export class Fighter {
   }
 
   private launchAttack(): void {
-    const cost = this.isChargedAttack
-      ? this.weapon.chargedStaminaCost
-      : this.weapon.staminaCost;
+    const cost = this.isRiposte
+      ? Math.round(this.weapon.staminaCost * 0.5)
+      : this.isChargedAttack
+        ? this.weapon.chargedStaminaCost
+        : this.weapon.staminaCost;
     this.stamina = Math.max(0, this.stamina - cost);
 
     const speedMult = this.modifiers.attackSpeedMult * (this.bloodlustTimer > 0 ? 1.12 : 1);
@@ -655,25 +719,27 @@ export class Fighter {
     this.actionTimer = 0;
     this.actionDuration = this.weapon.activeTime / speedMult;
     this.attackHitResolved = false;
+    this.attackHitIds.clear();
 
-    const lungeBoost = this.isChargedAttack ? 1.32 : 1.0;
+    const lungeBoost = this.isRiposte ? 1.25 : this.isChargedAttack ? 1.32 : 1.0;
     this.vx = this.facing * this.weapon.lungeSpeed * lungeBoost;
 
     this.pendingEvents.push(this.isChargedAttack ? 'heavy_swing' : 'swing');
 
-    // Create crisp pixel slash arc
+    // Create crisp calligraphic slash arc synced to blade reach & stance
     this.slashArcs.push({
-      x: this.x + this.facing * 12,
-      y: this.y - (this.stance === 0 ? 31 : this.stance === 1 ? 22 : 12),
+      x: this.x + this.facing * 10,
+      y: this.y - (this.stance === 0 ? 29 : this.stance === 1 ? 22 : 15),
       facing: this.facing,
       stance: this.stance,
-      radius: this.weapon.reach * (this.isChargedAttack ? 1.08 : 0.96),
-      color: this.appearance.slashColor,
+      radius: (this.weapon.reach - 4) * (this.isChargedAttack ? 1.06 : 0.98),
+      color: this.isRiposte ? '#f6d67a' : this.appearance.slashColor,
       coreColor: this.appearance.slashCore,
-      life: this.isChargedAttack ? 0.17 : 0.13,
-      maxLife: this.isChargedAttack ? 0.17 : 0.13,
-      charged: this.isChargedAttack,
+      life: this.isChargedAttack ? 0.18 : 0.14,
+      maxLife: this.isChargedAttack ? 0.18 : 0.14,
+      charged: this.isChargedAttack || this.isRiposte,
     });
+    this.isRiposte = false;
   }
 
   private updateAttack(dt: number): void {

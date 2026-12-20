@@ -32,6 +32,8 @@ const syncAllSettings = (): void => {
 
 const session = new GameSession(saveSystem, {
   onSound: (sound) => audio.play(sound),
+  onArenaChanged: (arena) => audio.setArenaAmbience(arena),
+  onIntensityChanged: (intensity) => audio.setMusicIntensity(intensity),
   onBossIntro: (name, title) => ui.showBossBanner(name, title),
   onShowScrollPicker: (choices, floor) => {
     input.enabled = false;
@@ -40,6 +42,7 @@ const session = new GameSession(saveSystem, {
   onRunEnded: (summary) => {
     input.enabled = false;
     ui.isTrainingActive = false;
+    audio.setMusicIntensity('menu');
     ui.showRunSummary(summary);
   },
 });
@@ -67,6 +70,8 @@ const ui = new UIManager(uiRoot, saveSystem, audio, {
     session.stop();
     input.enabled = false;
     ui.isTrainingActive = false;
+    audio.setArenaAmbience('moonlit_bridge');
+    audio.setMusicIntensity('menu');
     menuBackdrop.syncAppearance(saveSystem.data);
     ui.setScreen('main_menu');
   },
@@ -79,6 +84,9 @@ const ui = new UIManager(uiRoot, saveSystem, audio, {
   onAppearanceChanged: () => menuBackdrop.syncAppearance(saveSystem.data),
   onTrainingChanged: (cfg) => {
     session.trainingConfig = cfg;
+  },
+  onTrainingWeaponChanged: (weapon) => {
+    session.setTrainingWeapon(weapon);
   },
 });
 

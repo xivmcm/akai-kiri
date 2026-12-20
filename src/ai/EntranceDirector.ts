@@ -62,15 +62,15 @@ export class EntranceDirector {
     }
 
     const fromRight = req.side === 'right';
-    // STRICT NO-POP-IN: Always outside visible screen bounds!
+    // STRICT NO-POP-IN: Always outside visible screen bounds, snappy walk-in distance!
     const offscreenX =
       spec.enterStyle === 'roof_drop'
         ? fromRight
           ? INTERNAL_WIDTH - 48
           : 48
         : fromRight
-          ? INTERNAL_WIDTH + 54
-          : -54;
+          ? INTERNAL_WIDTH + 28
+          : -28;
 
     const defaultTargetX = fromRight ? 335 + (this.spawnCounter % 3) * 24 : 115 - (this.spawnCounter % 3) * 20;
     const targetX = req.targetX ?? defaultTargetX;
